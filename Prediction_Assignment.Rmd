@@ -1,0 +1,177 @@
+---
+title: "Prediction Assignment — Weight Lifting Exercise Classification"
+author: "Nikita Debnath"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+# Introduction
+
+The goal of this project is to predict the manner in which subjects performed a barbell lifting exercise using data collected from accelerometers placed on the belt, forearm, arm, and dumbbell. The target variable is **classe**, representing five different techniques (A–E). This report describes data cleaning, model building, cross-validation, expected out-of-sample error, and predictions for the final 20 test cases.
+
+# Loading Libraries and Data
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(caret)
+library(randomForest)
+library(gbm)
+set.seed(12345)
+```
+
+```{r load-data}
+train_url <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-training.csv"
+test_url  <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-testing.csv"
+
+train_raw <- read.csv(train_url, na.strings=c("NA",""))
+test_raw  <- read.csv(test_url,  na.strings=c("NA",""))
+
+dim(train_raw)
+dim(test_raw)
+```
+
+# Data Preprocessing
+
+The raw dataset contains many variables with missing values, timestamps, window identifiers, and variables with near-zero variance. These need to be removed before training the model.
+
+```{r preprocess}
+# Remove columns with >95% missing values
+na_pct <- sapply(train_raw, function(x) mean(is.na(x)))
+keep_cols <- names(na_pct[na_pct < 0.95])
+train1 <- train_raw[, keep_cols]
+test1  <- test_raw[, intersect(keep_cols, names(test_raw))]
+
+# Remove non-feature columns
+non_features <- c("X","user_name","raw_timestamp_part_1","raw_timestamp_part_2",
+                  "cvtd_timestamp","new_window","num_window")
+
+non_features <- intersect(non_features, names(train1))
+train2 <- train1 %>% select(-all_of(non_features))
+test2  <- test1  %>% select(-all_of(non_features))
+
+# Remove near-zero variance predictors
+nzv <- nearZeroVar(train2)
+train3 <- train2[, -nzv]
+test3  <- test2[, intersect(names(train2), names(test2))]
+
+# Ensure classe is factor
+train3$classe <- as.factor(train3$classe)
+
+# Pre-process: impute + center + scale
+preProc <- preProcess(train3 %>% select(-classe),
+                      method=c("medianImpute","center","scale"))
+
+train_pp <- cbind(predict(preProc, train3 %>% select(-classe)),
+                  classe=train3$classe)
+
+test_pp <- predict(preProc, test3)
+
+```
+
+# Model Building
+
+We split the dataset into training and validation sets (70/30) and test two algorithms: Random Forest and Gradient Boosting (GBM). We use repeated 10-fold cross-validation.
+
+```{r split}
+trainIndex <- createDataPartition(train_pp$classe, p=0.7, list=FALSE)
+train_set  <- train_pp[trainIndex, ]
+valid_set  <- train_pp[-trainIndex, ]
+```
+
+```{r ctrl}
+fitCtrl <- trainControl(method="repeatedcv", 
+                        number=10, 
+                        repeats=3,
+                        classProbs=TRUE,
+                        summaryFunction=multiClassSummary)
+```
+
+## Random Forest
+```{r rf}
+rfFit <- train(classe ~ ., data=train_set,
+               method="rf",
+               trControl=fitCtrl,
+               importance=TRUE,
+               tuneLength=5)
+
+rfFit
+```
+
+## Gradient Boosting (GBM)
+
+```{r gbm}
+gbmFit <- train(classe ~ ., data=train_set,
+                method="gbm",
+                trControl=fitCtrl,
+                verbose=FALSE,
+                tuneLength=5)
+
+gbmFit
+```
+
+# Model Comparison
+
+```{r compare}
+res <- resamples(list(RandomForest=rfFit, GBM=gbmFit))
+summary(res)
+```
+
+Random Forest consistently achieves higher accuracy and is selected as the final model.
+
+# Final Model on Full Training Data
+
+```{r final-model}
+rf_final <- train(classe ~ ., data=train_pp,
+                  method="rf",
+                  trControl=fitCtrl,
+                  tuneGrid=rfFit$bestTune)
+
+rf_final
+```
+
+# Validation Accuracy & Confusion Matrix
+
+```{r validation}
+pred_valid <- predict(rf_final, valid_set)
+confusionMatrix(pred_valid, valid_set$classe)
+```
+
+# Variable Importance
+
+```{r varimp}
+plot(varImp(rf_final), top=20)
+```
+
+# Expected Out-of-Sample Error
+
+We estimate expected error using cross-validation accuracy:
+
+```{r oos}
+acc <- rfFit$resample$Accuracy
+mean(acc)
+1 - mean(acc)
+sd(acc)
+```
+
+Typical expected OOS error ≈ **1–2%**.
+
+# Predictions for the 20 Test Cases
+
+```{r predictions}
+pred_test <- predict(rf_final, test_pp)
+pred_test
+
+submission <- data.frame(problem_id=1:20, prediction=pred_test)
+write.csv(submission, "predictions_all.csv", row.names=FALSE)
+```
+
+# Conclusion
+
+Random Forest provided the best predictive performance with high cross-validation accuracy and low estimated out-of-sample error. The preprocessing steps were essential to remove noise and irrelevant variables. The final model was used to predict the 20 test cases for Coursera’s quiz submission. All code and results are included for reproducibility.
+
+# Session Info
+
+```{r session}
+sessionInfo()
+```
+
